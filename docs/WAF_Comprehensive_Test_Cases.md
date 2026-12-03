@@ -25,7 +25,10 @@ This document contains the complete test suite for the Web Application Firewall 
 * **Target Website (Backend)**: `http://localhost:3000` (run `MockWebsiteServer 3000`)
 * **Default Headers**:
   * `Content-Type: application/json`
-  * `Cookie: session_id=<32_hex_chars>` (e.g. `11111111111111111111111111111111`)
+  * `Cookie: WAF_SID=<32_hex_chars>` (e.g. `10101010101010101010101010101010`)
+
+> [!NOTE]
+> The WAF extracts the action (`POST_LOGIN`, `POST_CART`, `POST_PAY`, `POST_CHECKOUT`, etc.) directly from the HTTP Method and URI Path via `ActionExtractor`. The request payload contains standard business JSON and must **NOT** contain an `"action"` field.
 
 > [!IMPORTANT]
 > Always quote numeric values in JSON (e.g., `"amount": "500"` instead of `"amount": 500`) to conform to Worklet 2's CYK Context-Free Grammar parser rules.
@@ -39,10 +42,13 @@ $$\text{START} \xrightarrow{\text{POST\_LOGIN}} \text{AUTH} \xrightarrow{\text{P
 
 ### TC-F01 (Positive): User Login
 * **Method & URL**: `POST http://localhost:8080/api/login`
-* **Headers**: `Content-Type: application/json`, `Cookie: session_id=10101010101010101010101010101010`
+* **Headers**: `Content-Type: application/json`, `Cookie: WAF_SID=10101010101010101010101010101010`
 * **Body** (`raw JSON`):
   ```json
-  {"action": "LOGIN", "username": "alice"}
+  {
+    "username": "user123",
+    "password": "password123"
+  }
   ```
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**:
@@ -52,30 +58,39 @@ $$\text{START} \xrightarrow{\text{POST\_LOGIN}} \text{AUTH} \xrightarrow{\text{P
 
 ### TC-F02 (Positive): Add Item to Cart
 * **Method & URL**: `POST http://localhost:8080/api/cart`
-* **Headers**: `Content-Type: application/json`, `Cookie: session_id=10101010101010101010101010101010`
+* **Headers**: `Content-Type: application/json`, `Cookie: WAF_SID=10101010101010101010101010101010`
 * **Body** (`raw JSON`):
   ```json
-  {"action": "CART", "item": "laptop"}
+  {
+    "item": "laptop",
+    "quantity": "1"
+  }
   ```
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**: `(AUTH, POST_CART) -> CART:RIGHT`. State transitions to `CART`.
 
 ### TC-F03 (Positive): Proceed to Payment
 * **Method & URL**: `POST http://localhost:8080/api/pay`
-* **Headers**: `Content-Type: application/json`, `Cookie: session_id=10101010101010101010101010101010`
+* **Headers**: `Content-Type: application/json`, `Cookie: WAF_SID=10101010101010101010101010101010`
 * **Body** (`raw JSON`):
   ```json
-  {"action": "PAY", "method": "upi"}
+  {
+    "method": "upi",
+    "amount": "500"
+  }
   ```
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**: `(CART, POST_PAY) -> PAY:RIGHT`. State transitions to `PAY`.
 
 ### TC-F04 (Positive): Final Checkout Confirmation
 * **Method & URL**: `POST http://localhost:8080/api/checkout`
-* **Headers**: `Content-Type: application/json`, `Cookie: session_id=10101010101010101010101010101010`
+* **Headers**: `Content-Type: application/json`, `Cookie: WAF_SID=10101010101010101010101010101010`
 * **Body** (`raw JSON`):
   ```json
-  {"action": "CHECKOUT", "orderId": "ORD-999"}
+  {
+    "orderId": "ORD-999",
+    "address": "123 Main St"
+  }
   ```
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**: `(PAY, POST_CHECKOUT) -> CONFIRM:RIGHT`. State transitions to `CONFIRM`.
@@ -88,22 +103,22 @@ Enforces that unauthenticated sessions cannot execute any business transaction w
 
 ### TC-L01 (Positive): First Request Is Login
 * **Method & URL**: `POST http://localhost:8080/api/login`
-* **Cookie**: `session_id=20202020202020202020202020202020`
-* **Body**: `{"action": "LOGIN"}`
+* **Cookie**: `WAF_SID=20202020202020202020202020202020`
+* **Body**: `{"username": "user123", "password": "password123"}`
 * **Expected Result**: **`200 OK` (ALLOWED)**
 
 ### TC-L02 (Negative): First Request Is Add to Cart (Unauthenticated)
 * **Method & URL**: `POST http://localhost:8080/api/cart`
-* **Cookie**: `session_id=30303030303030303030303030303030`
-* **Body**: `{"action": "CART", "item": "book"}`
+* **Cookie**: `WAF_SID=30303030303030303030303030303030`
+* **Body**: `{"item": "book", "quantity": "1"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Details**: `Blocked by Worklet 3: Invalid transition for action 'POST_CART' in state NO_SESSION`
 * **Under the Hood**: First-action rule in `SessionTracker` requires `POST_LOGIN`. All other actions on uninitialized sessions are dropped.
 
 ### TC-L03 (Negative): First Request Is Direct Checkout
 * **Method & URL**: `POST http://localhost:8080/api/checkout`
-* **Cookie**: `session_id=40404040404040404040404040404040`
-* **Body**: `{"action": "CHECKOUT"}`
+* **Cookie**: `WAF_SID=40404040404040404040404040404040`
+* **Body**: `{"orderId": "ORD-999", "address": "123 Main St"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Details**: `Blocked by Worklet 3: Invalid transition for action 'POST_CHECKOUT' in state NO_SESSION`
 
@@ -114,10 +129,10 @@ Enforces that unauthenticated sessions cannot execute any business transaction w
 Detects attackers attempting to bypass intermediate security or payment checkpoints.
 
 ### TC-S01 (Negative): Skip Cart (AUTH $\rightarrow$ PAY)
-* *Pre-condition*: Login first with `session_id=50505050505050505050505050505050` (state is `AUTH`).
+* *Pre-condition*: Login first with `WAF_SID=50505050505050505050505050505050` (state is `AUTH`).
 * **Method & URL**: `POST http://localhost:8080/api/pay`
-* **Cookie**: `session_id=50505050505050505050505050505050`
-* **Body**: `{"action": "PAY"}`
+* **Cookie**: `WAF_SID=50505050505050505050505050505050`
+* **Body**: `{"method": "upi", "amount": "500"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Details**: `Blocked by Worklet 3: Invalid transition for action 'POST_PAY' in state AUTH`
 * **Under the Hood**: Rulebook has no transition for `(AUTH, POST_PAY)`.
@@ -125,8 +140,8 @@ Detects attackers attempting to bypass intermediate security or payment checkpoi
 ### TC-S02 (Negative): Skip Payment (CART $\rightarrow$ CHECKOUT)
 * *Pre-condition*: Session `5050...` logs in, then adds to cart (state is `CART`).
 * **Method & URL**: `POST http://localhost:8080/api/checkout`
-* **Cookie**: `session_id=50505050505050505050505050505050`
-* **Body**: `{"action": "CHECKOUT"}`
+* **Cookie**: `WAF_SID=50505050505050505050505050505050`
+* **Body**: `{"orderId": "ORD-999", "address": "123 Main St"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Details**: `Blocked by Worklet 3: Invalid transition for action 'POST_CHECKOUT' in state CART`
 * **Under the Hood**: You cannot checkout without payment confirmation.
@@ -134,16 +149,16 @@ Detects attackers attempting to bypass intermediate security or payment checkpoi
 ### TC-S03 (Negative): Replay Login Attack (POST_LOGIN from AUTH)
 * *Pre-condition*: Session `5050...` is already logged in (state is `AUTH`).
 * **Method & URL**: `POST http://localhost:8080/api/login`
-* **Cookie**: `session_id=50505050505050505050505050505050`
-* **Body**: `{"action": "LOGIN"}`
+* **Cookie**: `WAF_SID=50505050505050505050505050505050`
+* **Body**: `{"username": "user123", "password": "password123"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Under the Hood**: Prevents session fixation / credential stuffing over active sessions.
 
 ### TC-S04 (Negative): Double Checkout Attack (Replay)
 * *Pre-condition*: Session `5050...` completes checkout (state is `CONFIRM`).
 * **Method & URL**: `POST http://localhost:8080/api/checkout`
-* **Cookie**: `session_id=50505050505050505050505050505050`
-* **Body**: `{"action": "CHECKOUT"}`
+* **Cookie**: `WAF_SID=50505050505050505050505050505050`
+* **Body**: `{"orderId": "ORD-999", "address": "123 Main St"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Under the Hood**: Prevents double order placement / replay fraud.
 
@@ -156,7 +171,7 @@ Validates legal step-backs and enforces that irreversible states cannot be cance
 ### TC-B01 (Positive): Cancel Payment (PAY $\rightarrow$ CART)
 * *Pre-condition*: Session is at state `PAY`.
 * **Method & URL**: `DELETE http://localhost:8080/api/pay`
-* **Headers**: `Cookie: session_id=<active_session>`
+* **Headers**: `Cookie: WAF_SID=<active_session>`
 * **Body**: None
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**: `(PAY, CANCEL_PAY) -> CART:LEFT`. Tape head writes blank and moves left; state safely returns to `CART`.
@@ -164,7 +179,7 @@ Validates legal step-backs and enforces that irreversible states cannot be cance
 ### TC-B02 (Positive): Clear Cart (CART $\rightarrow$ AUTH)
 * *Pre-condition*: Session is at state `CART`.
 * **Method & URL**: `DELETE http://localhost:8080/api/cart`
-* **Headers**: `Cookie: session_id=<active_session>`
+* **Headers**: `Cookie: WAF_SID=<active_session>`
 * **Body**: None
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**: `(CART, DELETE_CART) -> AUTH:LEFT`. State returns to `AUTH`.
@@ -172,7 +187,7 @@ Validates legal step-backs and enforces that irreversible states cannot be cance
 ### TC-B03 (Negative): Cancel Payment After Confirmation (CONFIRM $\rightarrow$ PAY)
 * *Pre-condition*: Session is at state `CONFIRM`.
 * **Method & URL**: `DELETE http://localhost:8080/api/pay`
-* **Headers**: `Cookie: session_id=<active_session>`
+* **Headers**: `Cookie: WAF_SID=<active_session>`
 * **Body**: None
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Under the Hood**: Orders already confirmed cannot be rolled back via payment cancellation.
@@ -180,7 +195,7 @@ Validates legal step-backs and enforces that irreversible states cannot be cance
 ### TC-B04 (Negative): Delete Cart During Payment Phase (PAY $\rightarrow$ DELETE_CART)
 * *Pre-condition*: Session is at state `PAY`.
 * **Method & URL**: `DELETE http://localhost:8080/api/cart`
-* **Headers**: `Cookie: session_id=<active_session>`
+* **Headers**: `Cookie: WAF_SID=<active_session>`
 * **Body**: None
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Under the Hood**: Cart is locked while payment is processing.
@@ -194,16 +209,16 @@ Validates that `POST_LOGOUT` immediately revokes the session and clears all memo
 ### TC-T01 (Positive): Legitimate Session Logout
 * *Pre-condition*: Session `60606060606060606060606060606060` is logged in.
 * **Method & URL**: `POST http://localhost:8080/api/logout`
-* **Cookie**: `session_id=60606060606060606060606060606060`
-* **Body**: `{"action": "LOGOUT"}`
+* **Cookie**: `WAF_SID=60606060606060606060606060606060`
+* **Body**: `{}`
 * **Expected Result**: **`200 OK` (ALLOWED)**
 * **Under the Hood**: `commit()` triggers `clearSession()`. The Turing Machine and its encrypted tape are removed from the `ConcurrentHashMap`.
 
 ### TC-T02 (Negative): Re-using Logged-Out Cookie (Session Revocation)
 * *Pre-condition*: Execute TC-T01 to log out session `6060...`.
 * **Method & URL**: `POST http://localhost:8080/api/cart`
-* **Cookie**: `session_id=60606060606060606060606060606060`
-* **Body**: `{"action": "CART", "item": "book"}`
+* **Cookie**: `WAF_SID=60606060606060606060606060606060`
+* **Body**: `{"item": "book", "quantity": "1"}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 * **Details**: `Blocked by Worklet 3: Invalid transition for action 'POST_CART' in state NO_SESSION`
 * **Under the Hood**: Verified that revoked sessions cannot be resurrected.
@@ -211,8 +226,8 @@ Validates that `POST_LOGOUT` immediately revokes the session and clears all memo
 ### TC-T03 (Negative): Duplicate Logout on Already Logged-Out Session
 * *Pre-condition*: Execute TC-T01 first.
 * **Method & URL**: `POST http://localhost:8080/api/logout`
-* **Cookie**: `session_id=60606060606060606060606060606060`
-* **Body**: `{"action": "LOGOUT"}`
+* **Cookie**: `WAF_SID=60606060606060606060606060606060`
+* **Body**: `{}`
 * **Expected Result**: **`403 Forbidden` (BLOCKED)**
 
 ---

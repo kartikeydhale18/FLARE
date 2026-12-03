@@ -6,6 +6,7 @@ import com.sun.net.httpserver.HttpServer;
 import com.wafgateway.common.HttpRequest;
 import com.wafgateway.pipeline.IntegratedPipeline;
 import com.wafgateway.pipeline.IntegratedPipeline.PipelineDecision;
+import com.wafgateway.worklet3.engine.TuringMachine;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -96,7 +97,7 @@ public class WafReverseProxyServer {
                         (decision.action() != null ? " action=" + decision.action() : "") +
                         " -> forwarding to " + targetBaseUrl);
                 try {
-                    forwardToTarget(exchange, request);
+                    forwardToTarget(exchange, request, decision);
                 } catch (Exception fwdEx) {
                     // Backend (target website) is unreachable — rollback TM state
                     if (decision.sessionId() != null && decision.action() != null) {
@@ -206,7 +207,7 @@ public class WafReverseProxyServer {
         }
     }
 
-    private void forwardToTarget(HttpExchange exchange, HttpRequest request) throws Exception {
+    private void forwardToTarget(HttpExchange exchange, HttpRequest request, PipelineDecision decision) throws Exception {
         String rawQuery = exchange.getRequestURI().getRawQuery();
         String targetUrl = targetBaseUrl + request.path() + (rawQuery != null ? "?" + rawQuery : "");
 
@@ -243,12 +244,48 @@ public class WafReverseProxyServer {
             }
         }
 
+        // Auto-bind backend Set-Cookie session ID to the Turing Machine session tracker
+        bindSetCookieToSession(decision, targetResp);
+
         exchange.getResponseHeaders().set("X-WAF-Verdict", "PASSED");
         byte[] respBody = targetResp.body();
         exchange.sendResponseHeaders(targetResp.statusCode(), respBody != null ? respBody.length : 0);
         if (respBody != null && respBody.length > 0) {
             try (OutputStream os = exchange.getResponseBody()) {
                 os.write(respBody);
+            }
+        }
+    }
+
+    private void bindSetCookieToSession(PipelineDecision decision, HttpResponse<byte[]> targetResp) {
+        if (decision == null || decision.sessionId() == null) {
+            return;
+        }
+        if (targetResp.statusCode() < 200 || targetResp.statusCode() >= 300) {
+            return;
+        }
+        String rawCurrentId = pipeline.getSecureSessionTracker().getTokenVerifier().extractRawId(decision.sessionId());
+        if (rawCurrentId == null) {
+            rawCurrentId = decision.sessionId();
+        }
+
+        List<String> setCookies = targetResp.headers().allValues("set-cookie");
+        for (String cookieHeader : setCookies) {
+            for (String part : cookieHeader.split(";")) {
+                int eq = part.indexOf('=');
+                if (eq > 0) {
+                    String name = part.substring(0, eq).trim();
+                    String val = part.substring(eq + 1).trim();
+                    if ("WAF_SID".equalsIgnoreCase(name) || "SESSION_ID".equalsIgnoreCase(name)) {
+                        TuringMachine tm = pipeline.getSessionTracker().getSessions().get(rawCurrentId);
+                        if (tm != null) {
+                            pipeline.getSessionTracker().getSessions().put(val, tm);
+                            if ("session_default".equals(rawCurrentId) && !val.equals(rawCurrentId)) {
+                                pipeline.getSessionTracker().getSessions().remove(rawCurrentId);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
